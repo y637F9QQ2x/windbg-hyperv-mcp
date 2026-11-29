@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using WinDbgMCP.Server.Configuration;
 
 namespace WinDbgMCP.Tests;
@@ -327,5 +328,93 @@ public sealed class ConfigValidatorTests : IDisposable
         Assert.Contains(ConfigValidator.Validate(c), e => e.Contains("StrictHostKeyChecking"));
         c.Vm.StrictHostKeyChecking = "yes";
         Assert.Empty(ConfigValidator.Validate(c));
+    }
+
+    [Theory]
+    [InlineData("<hyper-v-vm-name>")]   // the appsettings.example.json value
+    [InlineData("lab <1>")]
+    [InlineData("a>b")]
+    public void VmName_Placeholder_IsAnError(string name)
+    {
+        var c = Valid();
+        c.Vm.VmName = name;
+        Assert.Contains(ConfigValidator.Validate(c), e => e.Contains("Vm.VmName") && e.Contains("placeholder"));
+    }
+
+    [Fact]
+    public void MissingKeyFile_NamesTheHyperVLpeLabKey()
+    {
+        var c = Valid();
+        c.Vm.HostPrivateKeyPath = Path.Combine(_dir, "no-such-key");
+        var message = ConfigValidator.Validate(c).Single(e => e.Contains("HostPrivateKeyPath"));
+        Assert.Contains("hyperv-lpe-lab", message);
+        Assert.Contains("AdminKeyPath", message);
+        Assert.Contains(@"%USERPROFILE%\.ssh\hvlab_admin_ed25519", message);
+    }
+
+    [Fact]
+    public void KdnetKeyError_PointsToTheDisabledPolicy()
+    {
+        var c = Valid();
+        c.KernelDebug.Kdnet.Key = "";
+        var message = ConfigValidator.Validate(c).Single(e => e.Contains("Kdnet.Key"));
+        Assert.Contains("Policy.KernelDebug", message);
+        Assert.Contains("\"Disabled\"", message);
+        Assert.Contains("\"Attended\"", message);
+    }
+
+    [Theory]
+    [InlineData("192.0.2.10")]   // the appsettings.example.json value
+    [InlineData("192.0.2.0")]
+    [InlineData("192.0.2.255")]
+    public void GuestIp_InTheExampleRange_IsAWarningNotAnError(string ip)
+    {
+        var c = Valid();
+        c.Vm.GuestIpAddress = ip;
+        Assert.Empty(ConfigValidator.Validate(c));
+        var warning = Assert.Single(ConfigValidator.Warnings(c));
+        Assert.Contains("Vm.GuestIpAddress", warning);
+        Assert.Contains("Invoke-HvLabVm.ps1 -Action Status", warning);
+    }
+
+    [Theory]
+    [InlineData("198.51.100.10")]   // TEST-NET-2
+    [InlineData("203.0.113.10")]    // TEST-NET-3
+    [InlineData("192.0.20.1")]      // starts with the text "192.0.2" but is outside 192.0.2.0/24
+    [InlineData("not-an-ip")]       // already an error; no warning on top
+    [InlineData("")]
+    public void GuestIp_OutsideTheExampleRange_HasNoWarning(string ip)
+    {
+        var c = Valid();
+        c.Vm.GuestIpAddress = ip;
+        Assert.Empty(ConfigValidator.Warnings(c));
+    }
+
+    [Fact]
+    public void Warnings_NullGuestIp_IsNotThrown()
+    {
+        var c = Valid();
+        c.Vm.GuestIpAddress = null!;
+        Assert.Empty(ConfigValidator.Warnings(c));
+    }
+
+    /// <summary>The example copied unchanged must report every placeholder, and use hyperv-lpe-lab's key name.</summary>
+    [Fact]
+    public void ExampleConfig_PlaceholdersAreReported()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "WinDbgMCP.sln")))
+            dir = dir.Parent;
+        Assert.NotNull(dir);
+        var example = Path.Combine(dir!.FullName, "src", "WinDbgMCP.Server", "appsettings.example.json");
+
+        var c = new ServerConfig();
+        new ConfigurationBuilder().AddJsonFile(example, optional: false, reloadOnChange: false).Build().Bind(c);
+
+        Assert.Equal(@"%USERPROFILE%\.ssh\hvlab_admin_ed25519", c.Vm.HostPrivateKeyPath);
+        var errors = ConfigValidator.Validate(c);
+        foreach (var key in new[] { "Vm.VmName", "Vm.GuestUsername", "Vm.Lab", "Kdnet.Key" })
+            Assert.Contains(errors, e => e.Contains(key));
+        Assert.Contains(ConfigValidator.Warnings(c), w => w.Contains("Vm.GuestIpAddress"));
     }
 }

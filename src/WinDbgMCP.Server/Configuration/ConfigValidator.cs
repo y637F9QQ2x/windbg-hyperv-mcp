@@ -110,6 +110,9 @@ public static class ConfigValidator
         // --- VM and SSH ---
         if (string.IsNullOrWhiteSpace(c.Vm.VmName))
             errors.Add("Vm.VmName is empty. Set it to the Hyper-V VM name.");
+        else if (c.Vm.VmName.IndexOfAny(new[] { '<', '>' }) >= 0)
+            errors.Add($"Vm.VmName '{c.Vm.VmName}' is still the placeholder from appsettings.example.json. Set it to the " +
+                       "Hyper-V VM name (the -VmName given to hyperv-lpe-lab's Install-HvLab.ps1).");
         if (!IsValidIpAddress(c.Vm.GuestIpAddress))
             errors.Add($"Vm.GuestIpAddress '{S(c.Vm.GuestIpAddress)}' is not an IPv4 address literal.");
         if (!IsValidGuestUserName(c.Vm.GuestUsername))
@@ -127,7 +130,9 @@ public static class ConfigValidator
             errors.Add($"Vm.HostPrivateKeyPath '{key}' must be a fully qualified local path.");
         else if (!File.Exists(key))
             errors.Add($"Vm.HostPrivateKeyPath: the key file {key} does not exist. Create the key pair with ssh-keygen and " +
-                       "install the public key in the guest, or point Vm.HostPrivateKeyPath at the key you use.");
+                       "install the public key in the guest, or point Vm.HostPrivateKeyPath at the key you use. " +
+                       "If you set up guest SSH with hyperv-lpe-lab, this is its AdminKeyPath " +
+                       @"(default %USERPROFILE%\.ssh\hvlab_admin_ed25519).");
 
         var knownHosts = EffectiveKnownHostsPath(c.Vm.KnownHostsFile);
         var khProblem = KnownHostsPathProblem(knownHosts);
@@ -153,7 +158,9 @@ public static class ConfigValidator
             // The key itself is never printed, only whether it has the expected form.
             if (isKdnet && !KdnetKeyRx.IsMatch(S(c.KernelDebug.Kdnet.Key)))
                 errors.Add("KernelDebug.Kdnet.Key must be the key that 'bcdedit /dbgsettings' printed in the guest: " +
-                           "four words of letters and digits separated by dots.");
+                           "four words of letters and digits separated by dots. If kernel debugging is not set up yet, " +
+                           "set Policy.KernelDebug to \"Disabled\" (the kd_* tools are then not registered) and set it " +
+                           "back to \"Attended\" after the KDNET guide.");
             if (isSerial && !LocalPipeRx.IsMatch(S(c.KernelDebug.Serial.PipeName)))
                 errors.Add($"KernelDebug.Serial.PipeName '{S(c.KernelDebug.Serial.PipeName)}' must be a local pipe name, " +
                            @"for example \\.\pipe\com_1.");
@@ -242,5 +249,23 @@ public static class ConfigValidator
                        "and still attach afterwards.");
 
         return errors;
+    }
+
+    /// <summary>
+    /// Values that are valid but probably a mistake. They do not stop the server; Program.cs prints them to
+    /// stderr. Like the errors, they never contain the KDNET key, the token or the password.
+    /// </summary>
+    public static IReadOnlyList<string> Warnings(ServerConfig c)
+    {
+        var warnings = new List<string>();
+
+        // 192.0.2.0/24 (RFC 5737 TEST-NET-1) is the example's address. It is only a warning, because a lab could
+        // use that range. IsValidIpAddress means the dotted-quad form, so the prefix test matches exactly /24.
+        if (IsValidIpAddress(c.Vm.GuestIpAddress) && c.Vm.GuestIpAddress.StartsWith("192.0.2.", StringComparison.Ordinal))
+            warnings.Add($"Vm.GuestIpAddress {c.Vm.GuestIpAddress} is in 192.0.2.0/24, the documentation range that " +
+                         "appsettings.example.json uses. If you copied the example, set the guest's address: " +
+                         "hyperv-lpe-lab's Invoke-HvLabVm.ps1 -Action Status lists the guest's IPv4 addresses.");
+
+        return warnings;
     }
 }

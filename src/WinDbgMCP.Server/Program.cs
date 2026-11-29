@@ -44,6 +44,8 @@ var config = new ServerConfig();
 builder.Configuration.Bind(config);
 
 var errors = ConfigValidator.Validate(config);
+foreach (var w in ConfigValidator.Warnings(config))
+    Console.Error.WriteLine("windbg-hyperv-mcp: warning: " + w);
 if (errors.Count > 0)
 {
     Console.Error.WriteLine($"windbg-hyperv-mcp: invalid configuration in {configPath}:");

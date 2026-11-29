@@ -13,11 +13,12 @@ It gives an MCP client (Claude Code, Claude Desktop or any other MCP client) the
 
 This is a modified version of [memoryforensics1/windbg-mcp](https://github.com/memoryforensics1/windbg-mcp), which drives VMware Workstation through `vmrun`. This version replaces the VMware backend with a Hyper-V backend that needs no elevation, and changes the server in the ways listed in [Changes from upstream](#changes-from-upstream). It is an independent repository, not a GitHub fork, and it is not affiliated with or endorsed by memoryforensics1 or Microsoft.
 
-The host setup (the lifecycle tasks, the guest SSH key setup, the KDNET firewall rule) lives in the companion repository [hyperv-lpe-lab](https://github.com/y637F9QQ2x/hyperv-lpe-lab).
+The host setup (the lifecycle tasks, the guest SSH key setup, the KDNET firewall rule) lives in the companion repository [hyperv-lpe-lab](https://github.com/y637F9QQ2x/hyperv-lpe-lab). [Quick start](#quick-start) gives the setup order across both repositories.
 
 ## Contents
 
 - [How it works](#how-it-works)
+- [Quick start](#quick-start)
 - [Requirements](#requirements)
 - [Install](#install)
 - [Usage](#usage)
@@ -51,6 +52,56 @@ The host setup (the lifecycle tasks, the guest SSH key setup, the KDNET firewall
 
 **Why an MCP server and not a command-line tool.** A kernel debugging session is state that must last across calls: the DbgEng session, its event wait, and the ownership mutex that keeps a second instance off the same guest. A tool that runs once per command would reconnect KDNET and break into the guest for every command.
 
+## Quick start
+
+The setup order with [hyperv-lpe-lab](https://github.com/y637F9QQ2x/hyperv-lpe-lab). Each step links to the details.
+
+1. Set up the lab: hyperv-lpe-lab [Install](https://github.com/y637F9QQ2x/hyperv-lpe-lab#install), steps 0 to 4. In its one elevated `Install-HvLab.ps1` run, `-OperatorAccount` is the account that runs your MCP client, because this server runs as that account and starts the lab tasks. If you want the `kd_*` tools, add `-KdnetPort 50000 -KdnetRemoteAddress <lab network prefix>` to that same run; otherwise the elevated installer has to run again later.
+2. Optional, for the `kd_*` tools: hyperv-lpe-lab's [KDNET guide](https://github.com/y637F9QQ2x/hyperv-lpe-lab/blob/main/docs/kdnet-and-dumps.md). Enabling KDNET can change the guest's address, so after the first debug boot check it with `Invoke-HvLabVm.ps1 -Action Status`.
+3. Install Debugging Tools for Windows ([Requirements](#requirements)).
+4. Build, test and publish this server ([Install](#install)).
+5. Write the configuration with the lab's values (table below).
+6. Start the server once by hand to check the configuration ([Check the configuration](#check-the-configuration)).
+7. Register it in your MCP client, in user scope ([Add to your MCP client](#add-to-your-mcp-client)).
+8. First tool call: `get_system_state(queryHost=true)`. It runs the lab's Status task for the Hyper-V state and probes the guest's SSH port.
+
+Which hyperv-lpe-lab value goes into which key here. The lab's settings are in `%LOCALAPPDATA%\HyperVLpeLab\config.json` by default.
+
+| hyperv-lpe-lab | This server | Note |
+|---|---|---|
+| `Install-HvLab.ps1 -VmName` | `Vm.VmName` | |
+| `Lab` | `Vm.Lab` | |
+| `InstallRoot` | `Vm.InstallRoot` | Both default to `%ProgramData%\HyperVLpeLab`. |
+| `AdminAccount` | `Vm.GuestUsername` | The guest administrator. |
+| `GuestAddress` | `Vm.GuestIpAddress` | An IPv4 literal only: no DNS name, no IPv6. |
+| `AdminKeyPath` | `Vm.HostPrivateKeyPath` | Write `%USERPROFILE%\.ssh\...` for `~/.ssh/...`: this server needs a fully qualified path. |
+| `KnownHostsPath` | `Vm.KnownHostsFile` | The same rule for `~`. Set `Vm.StrictHostKeyChecking` to `yes` (below). |
+| `SshPort` | (none) | This server uses port 22. Keep the lab's default. |
+| `KdnetPort` | `KernelDebug.Kdnet.Port` | |
+| first line of the `KdnetKeyFile` file | `KernelDebug.Kdnet.Key` | The key that `bcdedit /dbgsettings` printed. |
+
+A minimal configuration for a first run. Replace the three `<...>` values; every key left out has the default listed in [Configuration](#configuration):
+
+```json
+{
+  "Vm": {
+    "VmName": "<the -VmName given to Install-HvLab.ps1>",
+    "Lab": "lab1",
+    "GuestIpAddress": "<GuestAddress, as an IPv4 literal>",
+    "GuestUsername": "<AdminAccount>",
+    "HostPrivateKeyPath": "%USERPROFILE%\\.ssh\\hvlab_admin_ed25519",
+    "KnownHostsFile": "%USERPROFILE%\\.ssh\\hvlab_known_hosts",
+    "StrictHostKeyChecking": "yes"
+  },
+  "Policy": {
+    "KernelDebug": "Disabled"
+  }
+}
+```
+
+- If kernel debugging is not set up yet, set `Policy.KernelDebug` to `"Disabled"`, as here. The `kd_*` tools are then not registered, which is the most restrictive value. After the KDNET guide, set it back to `"Attended"` (the default) and add `KernelDebug.Kdnet.Key`.
+- `KnownHostsFile` and `StrictHostKeyChecking` reuse the guest host key that you checked in hyperv-lpe-lab's step 4. With `yes` the server trusts no key that is not already in that file; with the default `accept-new` it would trust the first key it sees, in a file of its own. The file holds the key under the address the lab connected to, so `Vm.GuestIpAddress` must be the same address as the lab's `GuestAddress`.
+
 ## Requirements
 
 Host:
@@ -77,9 +128,10 @@ git clone https://github.com/y637F9QQ2x/windbg-hyperv-mcp.git
 cd windbg-hyperv-mcp
 dotnet build -c Release
 dotnet test -c Release
+dotnet publish src\WinDbgMCP.Server -c Release -o "$env:LOCALAPPDATA\windbg-hyperv-mcp\bin"
 ```
 
-The server executable is `src\WinDbgMCP.Server\bin\Release\net10.0-windows\win-x64\WinDbgMCP.Server.exe`.
+`dotnet publish` copies the server into a folder of its own, outside the clone. Its executable is `%LOCALAPPDATA%\windbg-hyperv-mcp\bin\WinDbgMCP.Server.exe`; register that one, not the build output in the clone (`src\WinDbgMCP.Server\bin\Release\net10.0-windows\win-x64\`). Windows cannot replace a running executable, so while an MCP client runs the build output, `dotnet build` and `dotnet test` in the clone fail with MSB3027 ("being used by another process"). Like the build, the publish copies no configuration file.
 
 Create the configuration from the example, outside the repository:
 
@@ -88,30 +140,70 @@ Copy-Item src\WinDbgMCP.Server\appsettings.example.json $env:USERPROFILE\windbg-
 notepad $env:USERPROFILE\windbg-hyperv-mcp.json
 ```
 
+With hyperv-lpe-lab, fill it in with the lab's values ([Quick start](#quick-start) has the mapping and a minimal configuration). The example already names the lab's admin key, `%USERPROFILE%\.ssh\hvlab_admin_ed25519`. If kernel debugging is not set up yet, set `Policy.KernelDebug` to `"Disabled"` and set it back to `"Attended"` after the KDNET guide.
+
 The file holds the guest account and the KDNET key. The build copies no configuration file into its output, and `.gitignore` excludes `appsettings*.json` (except the example), `windbg-hyperv-mcp*.json` and `*.bak*`. Build a binary that you give to anyone else from a clean clone.
 
 The server reads the file named by the environment variable `WINDBG_HYPERV_MCP_CONFIG`, or `appsettings.json` next to the executable. It checks the configuration at startup ([Checked at startup](#checked-at-startup)), prints every problem to stderr and exits with code 2 if one is found.
 
-Register the server with your MCP client. Start the executable directly. Do not use `dotnet run`: it can print build output on stdout, which is the MCP channel.
+### Check the configuration
 
-Claude Code:
+Start the published server once by hand, before you register it:
 
 ```powershell
-claude mcp add windbg-hyperv -e WINDBG_HYPERV_MCP_CONFIG=C:\Users\<you>\windbg-hyperv-mcp.json -- C:\path\to\windbg-hyperv-mcp\src\WinDbgMCP.Server\bin\Release\net10.0-windows\win-x64\WinDbgMCP.Server.exe
+$env:WINDBG_HYPERV_MCP_CONFIG = "$env:USERPROFILE\windbg-hyperv-mcp.json"
+& "$env:LOCALAPPDATA\windbg-hyperv-mcp\bin\WinDbgMCP.Server.exe"
 ```
 
-Claude Desktop and other clients that use an `mcpServers` JSON file:
+It runs the same startup checks as under a client. If it finds a problem, it lists every one on stderr and exits with code 2 (`$LASTEXITCODE` is then 2). `Application started. Press Ctrl+C to shut down.` means the configuration is valid; the server then waits for MCP messages on stdin, so press Ctrl+C. A line that starts with `windbg-hyperv-mcp: warning:` does not stop the server; it names a value that is probably a mistake, such as a guest address left at the example's `192.0.2.10`. This checks the configuration, the key file and the known_hosts folder only. The guest, the lab tasks and the Debugging Tools are first used by a tool call.
+
+### Add to your MCP client
+
+Register the published executable. Start it directly. Do not use `dotnet run`: it can print build output on stdout, which is the MCP channel.
+
+Claude Code, in PowerShell. PowerShell fills in the paths from your profile. `--scope user` makes the server available in every folder; without it, Claude Code registers it only for the folder you run the command in.
+
+```powershell
+claude mcp add windbg-hyperv --scope user -e "WINDBG_HYPERV_MCP_CONFIG=$env:USERPROFILE\windbg-hyperv-mcp.json" -- "$env:LOCALAPPDATA\windbg-hyperv-mcp\bin\WinDbgMCP.Server.exe"
+claude mcp list
+```
+
+`claude mcp list`, or `/mcp` in a session, shows whether the server connected.
+
+Claude Desktop (its `claude_desktop_config.json`, normally in `%APPDATA%\Claude`) and other clients that use an `mcpServers` JSON file. This prints the entry with your paths, escaped for JSON:
+
+```powershell
+@{ mcpServers = @{ 'windbg-hyperv' = @{
+    command = "$env:LOCALAPPDATA\windbg-hyperv-mcp\bin\WinDbgMCP.Server.exe"
+    env     = @{ WINDBG_HYPERV_MCP_CONFIG = "$env:USERPROFILE\windbg-hyperv-mcp.json" } } } } | ConvertTo-Json -Depth 5
+```
+
+The output has this form. Add the `windbg-hyperv` entry to the file's `mcpServers` object:
 
 ```json
 {
   "mcpServers": {
     "windbg-hyperv": {
-      "command": "C:\\path\\to\\windbg-hyperv-mcp\\src\\WinDbgMCP.Server\\bin\\Release\\net10.0-windows\\win-x64\\WinDbgMCP.Server.exe",
+      "command": "C:\\Users\\<you>\\AppData\\Local\\windbg-hyperv-mcp\\bin\\WinDbgMCP.Server.exe",
       "env": { "WINDBG_HYPERV_MCP_CONFIG": "C:\\Users\\<you>\\windbg-hyperv-mcp.json" }
     }
   }
 }
 ```
+
+Keep the `kd_*` tools on "ask" in the client ([Kernel debugging policy](#kernel-debugging-policy)).
+
+### Update
+
+Windows cannot replace a running executable, so stop the server first: close the MCP client, or turn the server off in the client's MCP settings. Then, in the clone:
+
+```powershell
+git pull
+dotnet test -c Release
+dotnet publish src\WinDbgMCP.Server -c Release -o "$env:LOCALAPPDATA\windbg-hyperv-mcp\bin"
+```
+
+`dotnet test` builds first. The configuration file is in neither folder, so it stays as it is. Run [Check the configuration](#check-the-configuration) again, then start the client.
 
 ## Usage
 
@@ -176,12 +268,12 @@ All keys, with their defaults. Environment variables with the prefix `WINDBG_HYP
 | Key | Default | Meaning |
 |---|---|---|
 | `Vm.VmName` | (required) | Hyper-V VM name, shown by `get_system_state`. The lab tasks decide which VM they control. |
-| `Vm.GuestIpAddress` | (required) | Guest IPv4 address, used for SSH, Frida and dbgsrv. |
+| `Vm.GuestIpAddress` | (required) | Guest IPv4 address, used for SSH, Frida and dbgsrv. hyperv-lpe-lab's `Invoke-HvLabVm.ps1 -Action Status` lists the guest's IPv4 addresses. |
 | `Vm.GuestUsername` | (required) | Guest account for SSH. Letters, digits, `.`, `_`, `-`. |
 | `Vm.Lab` | (required) | Lab name given to hyperv-lpe-lab at install. Tasks are `\HyperVLpeLab\<Lab>\<Action>`. |
 | `Vm.InstallRoot` | `%ProgramData%\HyperVLpeLab` | hyperv-lpe-lab install root; results are read from `<InstallRoot>\<Lab>\state\<Action>.json`. |
-| `Vm.HostPrivateKeyPath` | `%USERPROFILE%\.ssh\id_ed25519` | SSH private key for the guest. Must exist. |
-| `Vm.KnownHostsFile` | `%USERPROFILE%\.ssh\windbg-hyperv-mcp_known_hosts` | known_hosts file used only for the guest. Its folder must exist. Spaces are fine; `"`, `%`, `\\`, `\'` and a trailing `\` are refused, because ssh would read them differently. |
+| `Vm.HostPrivateKeyPath` | `%USERPROFILE%\.ssh\id_ed25519` | SSH private key for the guest. Must exist. With hyperv-lpe-lab: its `AdminKeyPath`. `appsettings.example.json` sets `%USERPROFILE%\.ssh\hvlab_admin_ed25519`, the key that the lab's step 2 creates. |
+| `Vm.KnownHostsFile` | `%USERPROFILE%\.ssh\windbg-hyperv-mcp_known_hosts` | known_hosts file used only for the guest. Its folder must exist. Spaces are fine; `"`, `%`, `\\`, `\'` and a trailing `\` are refused, because ssh would read them differently. With hyperv-lpe-lab: its `KnownHostsPath` (see [Quick start](#quick-start)). |
 | `Vm.StrictHostKeyChecking` | `accept-new` | `accept-new` (trust the first key seen) or `yes` (the key must already be in the file). |
 | `KernelDebug.Transport` | `kdnet` | `kdnet` or `serial`. |
 | `KernelDebug.Kdnet.Port` / `.Key` | `50000` / empty | KDNET port, and the key that `bcdedit /dbgsettings` printed in the guest. |
@@ -206,7 +298,7 @@ All keys, with their defaults. Environment variables with the prefix `WINDBG_HYP
 
 The server stops with exit code 2 when:
 
-- a required `Vm.*` value is missing, or the guest address is not an IPv4 literal, the account or the lab name has other characters than allowed;
+- a required `Vm.*` value is missing, or the guest address is not an IPv4 literal, the account or the lab name has other characters than allowed, or the VM name still contains `<` or `>` (the example's placeholder);
 - `Vm.InstallRoot`, `Vm.HostPrivateKeyPath`, `Vm.KnownHostsFile`, a `Host.*` folder or a `Policy.HostTransferRoots` entry is not a fully qualified local path;
 - the key file, or the folder of the known_hosts file, does not exist;
 - the KDNET key is not four words of letters and digits separated by dots (unless kernel debugging is disabled), or the serial pipe is not a local `\\.\pipe\` name;
@@ -214,7 +306,7 @@ The server stops with exit code 2 when:
 - a port, a timeout or `Limits.MaxOutputChars` is out of range, or `Policy.KernelDebug`, `KernelDebug.Transport` or `Vm.StrictHostKeyChecking` has an unknown value;
 - `Timeouts.KdConnectSeconds` is not greater than `Timeouts.KdInitialBreakSeconds` plus 2 s (unless kernel debugging is disabled). With a shorter value `kd_connect` could report a timeout and still attach afterwards.
 
-A JSON null counts as empty. The messages never contain the KDNET key, the token or the password.
+A guest address in 192.0.2.0/24, the documentation range that the example uses, only gives a warning on stderr: a lab can use that range. A JSON null counts as empty. The messages never contain the KDNET key, the token or the password.
 
 ## Tools
 
@@ -301,7 +393,7 @@ This is a tool for a lab you own. It gives the MCP client, and therefore the mod
 - During a kernel debug session DbgEng listens on the KDNET UDP port on every host adapter. KDNET encrypts its traffic with the key; keep the key out of shared files. hyperv-lpe-lab's firewall rule for that port admits only the addresses given to `Install-HvLab.ps1 -KdnetRemoteAddress` (required with `-KdnetPort`; use the internal switch's address prefix), and with `-KdnetInterfaceAlias` only on that host adapter. If `kd_connect` times out, check which address the guest's KDNET transport uses: it can differ from the guest's Windows address.
 - In the guest, `frida-server` and `dbgsrv` accept connections without authentication unless they are started with a token (frida-server `--token`) or a password (dbgsrv `password=`). Set `Guest.FridaToken` and `Guest.DbgsrvPassword`, and `start_server` uses them; frida.exe and frida-ps.exe get the token in the `FRIDA_TOKEN` environment variable. Microsoft documents that a dbgsrv password on the tcp transport travels unencrypted and offers only a small amount of protection. Anyone who reaches those ports without them can inject code into, or read the memory of, guest processes.
 - Put the guest on a Hyper-V **Internal** switch (host and VMs only). A Private switch has no host adapter, so the host cannot reach the guest at all. An External switch puts the guest's ports on the physical network. `start_server` binds frida-server to the guest address. Allow both ports in the guest firewall from the host address only; `action="help"` shows the commands.
-- SSH uses the configured key only (`IdentitiesOnly=yes`, `BatchMode=yes`, no password login) and a known_hosts file used only for this guest. With `StrictHostKeyChecking=accept-new` the first host key seen is trusted; set `yes` and pre-populate the file if you need the key pinned before the first connection. A reinstalled guest has a new host key; the error then says how to remove the old line (`ssh-keygen -R <guest-ip> -f <known_hosts>`), after you have checked the new key.
+- SSH uses the configured key only (`IdentitiesOnly=yes`, `BatchMode=yes`, no password login) and a known_hosts file used only for this guest. With `StrictHostKeyChecking=accept-new` the first host key seen is trusted; set `yes` and pre-populate the file if you need the key pinned before the first connection. hyperv-lpe-lab's `hvlab_known_hosts` already holds the key you checked in its step 4, so pointing `Vm.KnownHostsFile` at it with `yes` pins that key ([Quick start](#quick-start)). A reinstalled guest has a new host key; the error then says how to remove the old line (`ssh-keygen -R <guest-ip> -f <known_hosts>`), after you have checked the new key.
 
 ### Input from the model
 
@@ -374,7 +466,7 @@ The tests are offline unit tests. They start no VM, no SSH or SCP, no debugger a
 
 - the precondition gate, including the one SSH probe per refresh and the `kd_connect` rule;
 - the `kd_execute` command check and the host command filter, with the commands each one must refuse and allow;
-- the configuration checks, the host path policy, and the redaction of log lines and of cdb's failure output;
+- the configuration checks (the unchanged `appsettings.example.json` must report every placeholder), the host path policy, and the redaction of log lines and of cdb's failure output;
 - the lab result parser; the argument lists of ssh, scp, frida, frida-ps and cdb; the guest command lines (cmd.exe, the detached start, TTD); the fully qualified program paths; and the one Frida background slot;
 - the output cap and the saved full text; the DbgEng work thread (timeouts and interrupts) with plain delegates instead of DbgEng; and the mapping of DbgEng's execution status;
 - the tool catalog per policy, the annotations, the input schemas and the definition sizes published above;
@@ -444,10 +536,12 @@ Server and configuration:
 
 Other repositories by the same author:
 
+- [windows-research-suite](https://github.com/y637F9QQ2x/windows-research-suite): this server and its sibling tools in one clone (git submodules), with a guide to which tool fits which task.
 - [binja-agent-mcp](https://github.com/y637F9QQ2x/binja-agent-mcp): an MCP server for Binary Ninja, built for LLM agents.
 - [hyperv-lpe-lab](https://github.com/y637F9QQ2x/hyperv-lpe-lab): PowerShell scripts for a headless Hyper-V lab, with VM control that needs no elevation and guest commands over SSH as an administrator or as a standard user. This server uses its host tasks and its guest SSH setup.
 - [win-agent-probes](https://github.com/y637F9QQ2x/win-agent-probes): PowerShell probes for Windows security research; each prints one JSON document.
 - [winremote-session-ext](https://github.com/y637F9QQ2x/winremote-session-ext): an extension for winremote-mcp that reports the Windows logon session the server runs in and restricts how its HTTP endpoint can be exposed.
+- [agent-root-lock](https://github.com/y637F9QQ2x/agent-root-lock): a PowerShell script that adds one NTFS deny entry to a repository root, so that an AI coding agent cannot create files or folders directly in it.
 
 The author's blog: [y637f9qq2x.com](https://y637f9qq2x.com).
 
