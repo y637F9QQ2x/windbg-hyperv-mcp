@@ -286,6 +286,39 @@ public sealed class ConfigValidatorTests : IDisposable
         Assert.Contains(ConfigValidator.Validate(c), e => e.Contains("VmStartSeconds"));
     }
 
+    [Theory]
+    [InlineData(15, 15)]   // ends with the initial-break wait itself
+    [InlineData(10, 15)]
+    [InlineData(17, 15)]   // exactly KdInitialBreakSeconds plus the fallback: still too short
+    public void KdConnect_MustOutlastTheInitialBreakWait(int connect, int initialBreak)
+    {
+        var c = Valid();
+        c.Timeouts.KdConnectSeconds = connect;
+        c.Timeouts.KdInitialBreakSeconds = initialBreak;
+        Assert.Equal(2, ConfigValidator.KdInterruptFallbackSeconds);
+        var errors = ConfigValidator.Validate(c);
+        Assert.Contains(errors, e => e.Contains("KdConnectSeconds") && e.Contains("KdInitialBreakSeconds"));
+    }
+
+    [Fact]
+    public void KdConnect_OneSecondPastTheInitialBreakWait_IsAccepted()
+    {
+        var c = Valid();
+        c.Timeouts.KdInitialBreakSeconds = 15;
+        c.Timeouts.KdConnectSeconds = 15 + ConfigValidator.KdInterruptFallbackSeconds + 1;
+        Assert.Empty(ConfigValidator.Validate(c));
+    }
+
+    [Fact]
+    public void KdConnect_CrossCheck_IsSkippedWhenKernelDebuggingIsDisabled()
+    {
+        var c = Valid();
+        c.Policy.KernelDebug = "Disabled";
+        c.Timeouts.KdConnectSeconds = 5;
+        c.Timeouts.KdInitialBreakSeconds = 15;
+        Assert.Empty(ConfigValidator.Validate(c));
+    }
+
     [Fact]
     public void StrictHostKeyChecking_OnlyAcceptNewOrYes()
     {

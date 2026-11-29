@@ -21,4 +21,7 @@ public enum DebugEventKind
     ProcessExited,
     BreakIn,
     SystemError,
+
+    /// <summary>Not a DbgEng event: the summary line for events the full queue dropped.</summary>
+    EventsDropped,
 }

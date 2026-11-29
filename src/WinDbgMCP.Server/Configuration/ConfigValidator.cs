@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.RegularExpressions;
+using WinDbgMCP.Server.KernelDebug;
 
 namespace WinDbgMCP.Server.Configuration;
 
@@ -37,6 +38,9 @@ public static class ConfigValidator
 
     // Microsoft documents a dbgsrv password as "any alphanumeric string, up to twelve characters in length".
     private static readonly Regex DbgsrvPasswordRx = new(@"^[A-Za-z0-9]{1,12}$", RegexOptions.CultureInvariant);
+
+    /// <summary>The kernel wait's interrupt fallback interval, in whole seconds (rounded up).</summary>
+    public const int KdInterruptFallbackSeconds = (DbgEngManager.FallbackBreakInMs + 999) / 1000;
 
     public static KernelDebugPolicy ParseKernelDebugPolicy(string? value) =>
         ParseByName<KernelDebugPolicy>(value)
@@ -224,6 +228,18 @@ public static class ConfigValidator
             if (value is < 1 or > 3600)
                 errors.Add($"Timeouts.{name} must be 1-3600 (got {value}).");
         }
+
+        // kd_connect waits for the initial break, breaks in at KdInitialBreakSeconds and ends the wait one
+        // fallback interval later. A connect timeout that runs out first reports a failure while the connection
+        // can still complete on the DbgEng thread, which leaves a live session the server does not track.
+        var connectFloor = c.Timeouts.KdInitialBreakSeconds + KdInterruptFallbackSeconds;
+        if (policy != KernelDebugPolicy.Disabled &&
+            c.Timeouts.KdConnectSeconds is >= 1 and <= 3600 && c.Timeouts.KdInitialBreakSeconds is >= 1 and <= 3600 &&
+            c.Timeouts.KdConnectSeconds <= connectFloor)
+            errors.Add($"Timeouts.KdConnectSeconds ({c.Timeouts.KdConnectSeconds}) must be greater than " +
+                       $"Timeouts.KdInitialBreakSeconds ({c.Timeouts.KdInitialBreakSeconds}) plus the {KdInterruptFallbackSeconds} s " +
+                       $"interrupt fallback, so at least {connectFloor + 1}. Otherwise kd_connect can report a timeout " +
+                       "and still attach afterwards.");
 
         return errors;
     }

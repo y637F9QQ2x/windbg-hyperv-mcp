@@ -7,7 +7,7 @@ namespace WinDbgMCP.Server.KernelDebug;
 
 /// <summary>
 /// Handles debug events from the kernel debug target. Events are queued (at most <see cref="MaxQueuedEvents"/>,
-/// oldest dropped first) for the kd_wait_for_event summary.
+/// oldest dropped first and counted) for the kd_wait_for_event summary.
 /// </summary>
 public sealed class DebugEventCallbacks : DebugBaseEventCallbacks
 {
@@ -25,6 +25,9 @@ public sealed class DebugEventCallbacks : DebugBaseEventCallbacks
     // Held by DiscardLastSwitchBreak while it rebuilds the queue, by Enqueue and by PendingCount, so a
     // cross-thread count read never sees the transient mid-rebuild count. Never held across a callout.
     private readonly object _rebuildLock = new();
+
+    // Events the queue cap pushed out since the last DrainEvents. Guarded by _rebuildLock.
+    private long _droppedEvents;
 
     public int PendingCount
     {
@@ -91,12 +94,14 @@ public sealed class DebugEventCallbacks : DebugBaseEventCallbacks
         }
     }
 
+    /// <summary>Queue an event. Past <see cref="MaxQueuedEvents"/> the oldest entries go, and each one is counted.</summary>
     private void Enqueue(DebugEvent evt)
     {
         lock (_rebuildLock)
         {
             _eventQueue.Enqueue(evt);
-            while (_eventQueue.Count > MaxQueuedEvents && _eventQueue.TryDequeue(out _)) { }
+            while (_eventQueue.Count > MaxQueuedEvents && _eventQueue.TryDequeue(out _))
+                _droppedEvents++;
         }
     }
 
@@ -247,14 +252,47 @@ public sealed class DebugEventCallbacks : DebugBaseEventCallbacks
         return HRESULT.S_OK;
     }
 
-    /// <summary>Drain queued events (up to maxCount).</summary>
+    /// <summary>
+    /// Forget everything a kernel session left here: the queued events and the drop count, the event flags, the
+    /// pending context switch and the cached execution status. Called when a session ends, so the next
+    /// session's kd_wait_for_event never reports an event of the old one.
+    /// </summary>
+    public void ResetSessionState()
+    {
+        lock (_rebuildLock)
+        {
+            while (_eventQueue.TryDequeue(out _)) { }
+            _droppedEvents = 0;
+        }
+        _hasBreakingEvent = false;
+        _realEventSinceClear = false;
+        _contextSwitchPending = false;
+        _lastSwitchBreak = null;
+        _lastExecutionStatus = DEBUG_STATUS.NO_DEBUGGEE;
+    }
+
+    /// <summary>
+    /// Drain queued events (up to maxCount). If the queue cap dropped events since the last drain, one more
+    /// entry at the end says how many, so the summary reports its own truncation.
+    /// </summary>
     public List<DebugEvent> DrainEvents(int maxCount = 50)
     {
         var events = new List<DebugEvent>();
+        long dropped;
         lock (_rebuildLock)
         {
             while (events.Count < maxCount && _eventQueue.TryDequeue(out var evt))
                 events.Add(evt);
+            dropped = _droppedEvents;
+            _droppedEvents = 0;
+        }
+        if (dropped > 0)
+        {
+            events.Add(new DebugEvent
+            {
+                Type = DebugEventKind.EventsDropped,
+                Details = $"{dropped:N0} older event(s) were dropped: the queue keeps the newest {MaxQueuedEvents:N0}",
+            });
         }
         return events;
     }

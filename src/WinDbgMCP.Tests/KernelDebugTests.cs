@@ -2,6 +2,7 @@ using ClrDebug.DbgEng;
 using Microsoft.Extensions.Logging.Abstractions;
 using WinDbgMCP.Server.Configuration;
 using WinDbgMCP.Server.KernelDebug;
+using WinDbgMCP.Server.KernelDebug.Models;
 using WinDbgMCP.Server.State;
 using WinDbgMCP.Server.Tools;
 
@@ -39,6 +40,67 @@ public class ConnectionStringTests
     {
         var kd = new KernelDebugConfig { Transport = "Serial" };
         Assert.Equal(@"com:pipe,port=\\.\pipe\com_1,resets=0,reconnect", DbgEngManager.BuildConnectionString(kd));
+    }
+}
+
+/// <summary>The event queue without DbgEng: the callbacks are called directly.</summary>
+public class DebugEventCallbacksTests
+{
+    private static void LoadModules(DebugEventCallbacks cb, int count)
+    {
+        for (var i = 0; i < count; i++)
+            cb.LoadModule(0, 0x10000L * i, 0x1000, $"mod{i}", $"mod{i}.sys", 0, 0);
+    }
+
+    [Fact]
+    public void DrainEvents_WithoutDrops_HasNoSummaryLine()
+    {
+        var cb = new DebugEventCallbacks();
+        LoadModules(cb, 3);
+        var events = cb.DrainEvents();
+        Assert.Equal(3, events.Count);
+        Assert.DoesNotContain(events, e => e.Type == DebugEventKind.EventsDropped);
+    }
+
+    [Fact]
+    public void DrainEvents_ReportsWhatTheQueueCapDropped_Once()
+    {
+        var cb = new DebugEventCallbacks();
+        LoadModules(cb, DebugEventCallbacks.MaxQueuedEvents + 7);
+        Assert.Equal(DebugEventCallbacks.MaxQueuedEvents, cb.PendingCount);
+
+        var events = cb.DrainEvents(maxCount: 10);
+        Assert.Equal(11, events.Count);
+        Assert.StartsWith("Module loaded: mod7 ", events[0].Details);   // mod0 to mod6 were dropped, oldest first
+        Assert.Equal(DebugEventKind.EventsDropped, events[^1].Type);
+        Assert.StartsWith("7 older event(s) were dropped", events[^1].Details);
+
+        // The count is reported once; the events still queued are not counted as dropped.
+        var next = cb.DrainEvents(maxCount: 10);
+        Assert.Equal(10, next.Count);
+        Assert.DoesNotContain(next, e => e.Type == DebugEventKind.EventsDropped);
+    }
+
+    [Fact]
+    public void ResetSessionState_ClearsTheQueueTheFlagsAndTheStatus()
+    {
+        var cb = new DebugEventCallbacks();
+        LoadModules(cb, DebugEventCallbacks.MaxQueuedEvents + 1);
+        cb.Breakpoint(IntPtr.Zero);
+        cb.ContextSwitchPending = true;
+        cb.ChangeEngineState(DEBUG_CES.EXECUTION_STATUS, (long)DEBUG_STATUS.BREAK);
+        Assert.True(cb.HasBreakingEvent);
+        Assert.True(cb.RealEventSinceClear);
+        Assert.Equal(DEBUG_STATUS.BREAK, cb.LastExecutionStatus);
+
+        cb.ResetSessionState();
+
+        Assert.Equal(0, cb.PendingCount);
+        Assert.False(cb.HasBreakingEvent);
+        Assert.False(cb.RealEventSinceClear);
+        Assert.False(cb.ContextSwitchPending);
+        Assert.Equal(DEBUG_STATUS.NO_DEBUGGEE, cb.LastExecutionStatus);
+        Assert.Empty(cb.DrainEvents());   // no drop count from the old session either
     }
 }
 

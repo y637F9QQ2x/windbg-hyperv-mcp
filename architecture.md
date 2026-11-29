@@ -138,7 +138,11 @@ While the target runs and no work is queued, the DbgEng thread calls `WaitForEve
 - a break that is proven to be a plain debugger break-in (no bugcheck, the target at `DbgBreakPointWithStatus` with `DBG_STATUS_CONTROL_C` in rcx) is resumed: the fallback break-in always, any other at most 5 times per resume;
 - any other break (a hard-coded `int 3`, an assertion, a bugcheck) stops the pump; `kd_wait_for_event` reports it as an event.
 
-First-chance exceptions return `DEBUG_STATUS_NO_CHANGE`, so the engine's event filters (`sx` settings) decide whether to break; the default filters break on break instructions and assertions. They are queued for the event summary. Output printed while the target runs (for example by breakpoint commands that end in `gc`) is kept and returned by the next `kd_wait_for_event`.
+First-chance exceptions return `DEBUG_STATUS_NO_CHANGE`, so the engine's event filters (`sx` settings) decide whether to break; the default filters break on break instructions and assertions. They are queued for the event summary. The queue keeps the newest 1,000 events; when the cap pushed older ones out, the summary ends with a line that says how many. Output that DbgEng prints during a wait (for example by a breakpoint's command) is kept and returned by the next `kd_wait_for_event`.
+
+The breakpoint callback returns `DEBUG_STATUS_BREAK` for every hit, whatever the breakpoint's command is. So a breakpoint whose command ends in `g` or `gc` is not a reliable way to keep the target running: the target can stay halted at the hit, and `kd_wait_for_event` then reports the hit as an event. Call `kd_continue` to go on. Continuing automatically when the hit breakpoint's own command resumes the target is a planned improvement.
+
+Ending a session (`kd_disconnect`, the cleanup after `vm_stop`, or a `kd_connect` whose initial wait failed) clears the event queue, the event flags, the cached execution status, the pending context switch and the run log, so nothing from that session shows up in the next session's `kd_wait_for_event`.
 
 ### Waiting for events
 

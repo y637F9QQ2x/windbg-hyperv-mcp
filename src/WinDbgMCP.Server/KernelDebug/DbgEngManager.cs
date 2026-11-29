@@ -26,7 +26,12 @@ public sealed class DbgEngManager : IDisposable
 {
     private const int EPending = unchecked((int)0x8000000A);
     private const int WaitInfinite = unchecked((int)0xFFFFFFFF);
-    private const int FallbackBreakInMs = 2000;
+
+    /// <summary>
+    /// How long a wait gets to answer one interrupt before the server sends the next one (an EXIT after an
+    /// unanswered break-in, or a break-in after an unanswered EXIT). ConfigValidator uses it as well.
+    /// </summary>
+    public const int FallbackBreakInMs = 2000;
     private const int RunLogMaxChars = 1_000_000;
 
     private readonly DbgEngThread _thread;
@@ -186,6 +191,7 @@ public sealed class DbgEngManager : IDisposable
                 client.TryEndSession(DEBUG_END.ACTIVE_TERMINATE);
                 _client = null;
                 _interruptControl = null;
+                ResetSessionState();
                 throw new InvalidOperationException($"WaitForEvent failed: {waitHr}. " + ErrorMessages.KdConnectFailed);
             }
             catch
@@ -244,7 +250,8 @@ public sealed class DbgEngManager : IDisposable
 
     /// <summary>
     /// Disconnect from the kernel debug target. A halted target is resumed first (through the event pump,
-    /// whose WaitForEvent dispatches the GO), so the VM keeps running after the detach.
+    /// whose WaitForEvent dispatches the GO), so the VM keeps running after the detach. The session's event
+    /// state is cleared afterwards.
     /// </summary>
     public async Task<string> DisconnectAsync()
     {
@@ -275,6 +282,7 @@ public sealed class DbgEngManager : IDisposable
             _client = null;
             _interruptControl = null;
             ReleaseKdOwnership();
+            ResetSessionState();
             _logger.LogInformation("Disconnected from the kernel debugger ({Hr}).", hr);
 
             if (hr != HRESULT.S_OK)
@@ -287,7 +295,8 @@ public sealed class DbgEngManager : IDisposable
 
     /// <summary>
     /// After vm_stop: end a session that is left over (the VM is gone) on the DbgEng thread, release the
-    /// ownership mutex and stop pumping. Returns false when the DbgEng thread did not do it in time.
+    /// ownership mutex, stop pumping and clear the session's event state. Returns false when the DbgEng thread
+    /// did not do it in time.
     /// </summary>
     public async Task<bool> ResetConnectionStateAsync()
     {
@@ -306,6 +315,7 @@ public sealed class DbgEngManager : IDisposable
                     catch (Exception ex) { _logger.LogDebug(ex, "EndSession after vm_stop failed"); }
                 }
                 ReleaseKdOwnership();
+                ResetSessionState();
             }, TimeSpan.FromSeconds(5));
             return true;
         }
@@ -314,6 +324,24 @@ public sealed class DbgEngManager : IDisposable
             _logger.LogWarning(ex, "The kernel debug session could not be closed after vm_stop");
             return false;
         }
+    }
+
+    /// <summary>
+    /// Clear what an ended session leaves behind: the queued events and event flags, the cached execution status,
+    /// the run log and the pump's own stop record. Without this, the next session's kd_wait_for_event could
+    /// report an event or print output of the old one. DbgEng thread only.
+    /// </summary>
+    private void ResetSessionState()
+    {
+        _eventCallbacks.ResetSessionState();
+        lock (_runLogLock)
+        {
+            _runLog.Clear();
+            _runLogDropped = 0;
+        }
+        _pumpStopEvent = null;
+        _unrequestedPlainBreaks = 0;
+        _contextSwitchTarget = 0;
     }
 
     // ===============================================================

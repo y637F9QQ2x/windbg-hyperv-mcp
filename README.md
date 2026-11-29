@@ -211,7 +211,8 @@ The server stops with exit code 2 when:
 - the key file, or the folder of the known_hosts file, does not exist;
 - the KDNET key is not four words of letters and digits separated by dots (unless kernel debugging is disabled), or the serial pipe is not a local `\\.\pipe\` name;
 - a guest path or the symbol path contains a quote or a line break, or the Frida token or the dbgsrv password has other characters than allowed;
-- a port, a timeout or `Limits.MaxOutputChars` is out of range, or `Policy.KernelDebug`, `KernelDebug.Transport` or `Vm.StrictHostKeyChecking` has an unknown value.
+- a port, a timeout or `Limits.MaxOutputChars` is out of range, or `Policy.KernelDebug`, `KernelDebug.Transport` or `Vm.StrictHostKeyChecking` has an unknown value;
+- `Timeouts.KdConnectSeconds` is not greater than `Timeouts.KdInitialBreakSeconds` plus 2 s (unless kernel debugging is disabled). With a shorter value `kd_connect` could report a timeout and still attach afterwards.
 
 A JSON null counts as empty. The messages never contain the KDNET key, the token or the password.
 
@@ -252,7 +253,7 @@ Four choices keep the definitions small. Tool groups that are off are not regist
 Claude Code saves a text result longer than 50,000 characters to a file instead of showing it, and its `MAX_MCP_OUTPUT_TOKENS` setting (default 25,000 tokens) limits a result too (Claude Code documentation, "Environment variables"). This server keeps every result at or below `Limits.MaxOutputChars` (default 48,000; 8,000 to 500,000), counted in UTF-16 code units, as JavaScript counts string length:
 
 - A longer result is cut at the last line break before the limit and ends with `[windbg-hyperv-mcp: the result was cut after N of M characters ...]`. The full text is saved to `output\<tool>-<UTC time>-<id>.txt` under the first transfer folder, and the marker names that file. Saved results stay until you delete them.
-- The output of a host program is read up to 4,000,000 characters per stream, and DbgEng output up to 4,000,000 characters between two reads. The output that breakpoint commands print while the target runs is kept up to the last 1,000,000 characters, and so is the output of a Frida background script between two `collect_bg` calls. Each one says how much it dropped.
+- The output of a host program is read up to 4,000,000 characters per stream, and DbgEng output up to 4,000,000 characters between two reads. The output that breakpoint commands print while the target runs is kept up to the last 1,000,000 characters, and so is the output of a Frida background script between two `collect_bg` calls. The debug events behind the `kd_wait_for_event` summary are kept up to the newest 1,000. Each one says how much it dropped.
 
 ### Time limits
 
@@ -354,6 +355,7 @@ This server has no checkpoint (snapshot) tools and never reverts the guest. A re
 - While the target runs, a tool call that needs the DbgEng thread ends the debugger's wait with `DEBUG_INTERRUPT_EXIT`, which does not break into the target. If the wait has not ended 2 s later, the server breaks in once and resumes the target. How often that fallback happens on a live guest has not been measured.
 - There is no invasive user-mode debugger. dbgsrv attaches are noninvasive (no breakpoints, no stepping) and suspend the target's threads while a command runs. Each command is a separate `cdb.exe` run, so debugger state such as `.sympath` does not carry over. Commands that contain a double quote are refused.
 - `kd_wait_for_event` waits at most 50 s per call. Call it again to keep waiting.
+- A breakpoint whose command ends in `g` or `gc` does not reliably keep the target running. The server's breakpoint callback asks the engine to break on every hit, so the target can stay halted at the hit, and `kd_wait_for_event` reports it as an event; call `kd_continue` to go on. Continuing automatically for such breakpoints is planned.
 - Only one kernel debug session per Windows logon session: a second server instance gets a clear refusal from `kd_connect` while the first holds the session.
 - On connect the server sets five symbol options: `.symopt+0x4` (SYMOPT_DEFERRED_LOADS), `+0x80` (SYMOPT_IGNORE_CVREC: ignore the path stored in an image's CodeView record), `+0x100` (SYMOPT_NO_UNQUALIFIED_LOADS: a symbol without a module name, such as `x Foo`, searches only modules whose symbols are loaded; write `nt!Foo`), `+0x200` (SYMOPT_FAIL_CRITICAL_ERRORS) and `+0x20000` (SYMOPT_NO_IMAGE_SEARCH). Microsoft documents 0x4, 0x200 and 0x20000 as debugger defaults.
 - Turning on `Tools.Ttd` accepts the TTD.exe license terms on your behalf: recordings pass `-accepteula`. A recording runs in the guest outside the SSH session, without a visible desktop. `umd_ttd` records and copies traces; it does not analyze them. Open them in WinDbg.
