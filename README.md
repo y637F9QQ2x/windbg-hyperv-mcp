@@ -540,6 +540,7 @@ Other repositories by the same author:
 - [binja-agent-mcp](https://github.com/y637F9QQ2x/binja-agent-mcp): an MCP server for Binary Ninja, built for LLM agents.
 - [hyperv-lpe-lab](https://github.com/y637F9QQ2x/hyperv-lpe-lab): PowerShell scripts for a headless Hyper-V lab, with VM control that needs no elevation and guest commands over SSH as an administrator or as a standard user. This server uses its host tasks and its guest SSH setup.
 - [win-agent-probes](https://github.com/y637F9QQ2x/win-agent-probes): PowerShell probes for Windows security research; each prints one JSON document.
+- [ntscope-mcp](https://github.com/y637F9QQ2x/ntscope-mcp): a read-only MCP server that reports the live NT state of a Windows guest (processes, tokens, handles, object directories, services, named pipes, ALPC ports and AccessCheck results) to an LLM agent.
 - [winremote-session-ext](https://github.com/y637F9QQ2x/winremote-session-ext): an extension for winremote-mcp that reports the Windows logon session the server runs in and restricts how its HTTP endpoint can be exposed.
 - [agent-root-lock](https://github.com/y637F9QQ2x/agent-root-lock): a PowerShell script that adds one NTFS deny entry to a repository root, so that an AI coding agent cannot create files or folders directly in it.
 
