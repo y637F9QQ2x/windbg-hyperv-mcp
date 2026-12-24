@@ -383,9 +383,13 @@ This is a tool for a lab you own. It gives the MCP client, and therefore the mod
 - So the operator account, and any program that runs as that account, can start, stop, turn off, pause and resume that one VM and read its status, and nothing more through these tasks. That is the intended delegation, and it is narrower than membership in the Hyper-V Administrators group (see below). It stays that narrow as long as the worker folder stays writable only by SYSTEM and Administrators, which hyperv-lpe-lab's installer sets and its `Test-HvLabInstall.ps1` checks.
 - The guest tools run as `Vm.GuestUsername` in the guest, normally a guest administrator. Results from that account do not show what a standard user can do; use a separate standard-user account for that (hyperv-lpe-lab's guest script sets up SSH for one existing standard account).
 
-**A standard user starts a task that runs as SYSTEM. Is that a UAC bypass?** No. An administrator registers the tasks once, from an elevated installer. Each task runs one of six fixed actions (Start, Stop, TurnOff, Pause, Resume, Status) on one VM and takes no input: the server calls `Run` with no parameters, and the worker reads nothing the operator can write. What the operator account gains is those six actions on that VM, which is what the administrator granted.
+#### Does a standard-user task that runs as SYSTEM bypass UAC?
 
-**Why not add the account to Hyper-V Administrators?** That group controls every VM on the host and the host's Hyper-V settings, including which disks are attached to a VM. That is far broader than six fixed actions on one VM.
+No. An administrator registers the tasks once, from an elevated installer. Each task runs one of six fixed actions (Start, Stop, TurnOff, Pause, Resume, Status) on one VM and takes no input: the server calls `Run` with no parameters, and the worker reads nothing the operator can write. What the operator account gains is those six actions on that VM, which is what the administrator granted.
+
+#### Why not add the account to Hyper-V Administrators?
+
+That group controls every VM on the host and the host's Hyper-V settings, including which disks are attached to a VM. That is far broader than six fixed actions on one VM.
 
 ### Network
 
